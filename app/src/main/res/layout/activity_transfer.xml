@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Second copy" android:textSize="20sp" android:textStyle="bold" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="Until you do this, your photos exist only on this phone. Use a microSD card or USB drive. Only new files are copied, and every copy is read back and checked." android:textSize="16sp" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/copy" android:layout_width="match_parent" android:layout_height="56dp" android:layout_marginTop="8dp" android:text="Copy to SD card or USB" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="24dp" android:text="Move to a PC" android:textSize="20sp" android:textStyle="bold" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="1. Tap the button below and wait for it to finish.\n2. Connect the USB cable and choose File transfer on the phone.\n3. On the PC, open the phone, then Internal storage, then Documents.\n4. Copy the PhotoRescue folder to the PC.\n5. Run the Verify tool on the PC. Its file count must match the one shown here.\n6. Took more photos since? Repeat all steps into a new empty PC folder." android:textSize="16sp" android:lineSpacingExtra="4dp" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/prepare" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="match_parent" android:layout_height="56dp" android:layout_marginTop="8dp" android:text="Check photos and prepare for PC" />
+        <ProgressBar android:id="@+id/progress" style="?android:attr/progressBarStyleHorizontal" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:visibility="gone" />
+        <TextView android:id="@+id/result" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:textIsSelectable="true" android:textSize="16sp" />
+    </LinearLayout>
+</ScrollView>

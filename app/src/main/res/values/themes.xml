@@ -1,0 +1,14 @@
+<resources>
+    <color name="accent">#8A4B2A</color>
+    <style name="AppTheme" parent="Theme.Material3.Light">
+        <item name="colorPrimary">@color/accent</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondaryContainer">#F1DFD3</item>
+        <item name="colorOnSecondaryContainer">#3A1E0E</item>
+    </style>
+    <style name="AppTheme.Dark" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">#F2B997</item>
+        <item name="colorOnPrimary">#3A1E0E</item>
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+</resources>
