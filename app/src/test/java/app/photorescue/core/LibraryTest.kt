@@ -70,6 +70,14 @@ class LibraryTest {
         assertTrue(item.dir.list()!!.any { it.startsWith("item.json.damaged") })
     }
 
+    @Test fun coverIsTheNewestKeptFront() {
+        val item = shoot()
+        val newer = Shot("s2", Role.FRONT, listOf(Frame("new.jpg", "")))
+        val back = Shot("s3", Role.BACK, listOf(Frame("back.jpg", "")))
+        assertEquals("s2", item.copy(shots = item.shots + newer + back).cover?.id)
+        assertEquals("s1", item.copy(shots = item.shots + newer.copy(rejected = true) + back).cover?.id)
+    }
+
     @Test fun deleteRemovesOnlyRejected() {
         val keep = shoot(); val drop = shoot(name = "b.jpg")
         val better = Shot("s2", Role.FRONT, listOf(lib.saveFrame(drop, "c.jpg", byteArrayOf(2))))

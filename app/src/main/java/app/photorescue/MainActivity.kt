@@ -95,6 +95,9 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 try {
                     val apk = withContext(Dispatchers.IO) { Updater.download(applicationContext, update) }
+                    if (!packageManager.canRequestPackageInstalls()) {
+                        Toast.makeText(this@MainActivity, "If asked, switch on Allow, go back, and tap Install update again.", Toast.LENGTH_LONG).show()
+                    }
                     Updater.install(this@MainActivity, apk)
                 } catch (e: CancellationException) { throw e } catch (e: Exception) { showError(e) }
                 isEnabled = true
@@ -136,7 +139,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun status(): String {
         val free = freeBytes()
-        val burst = prefs().getInt(PREF_BURST, DEFAULT_BURST)
         val lastCopy = prefs().getLong(PREF_LAST_COPY, 0)
         val copy = when {
             rows.sumOf { it.photos } == 0 -> ""
@@ -144,7 +146,7 @@ class MainActivity : AppCompatActivity() {
             rows.any { it.changed > lastCopy } -> "\n⚠ Something was added or changed since your last second copy."
             else -> "\nSecond copy made ${DateUtils.getRelativeTimeSpanString(lastCopy)}."
         }
-        val room = (free - MIN_FREE).coerceAtLeast(0) / (burst * prefs().getLong(PREF_FRAME_BYTES, 4_500_000L).coerceAtLeast(1))
+        val room = (free - MIN_FREE).coerceAtLeast(0) / (burst() * prefs().getLong(PREF_FRAME_BYTES, 4_500_000L).coerceAtLeast(1))
         return "Room for about $room more (${Formatter.formatFileSize(this, free)} free)$copy" +
             if (hidden > 0) "\n⚠ $hidden earlier photos are safe but hidden. Tap Allow file access." else ""
     }

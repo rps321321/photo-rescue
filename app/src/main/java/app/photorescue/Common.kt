@@ -33,6 +33,9 @@ fun freeBytes(): Long = Environment.getExternalStorageDirectory().usableSpace
 
 fun Context.prefs() = getSharedPreferences("settings", Context.MODE_PRIVATE)
 
+/** RAW makes every frame about four times larger, so fewer are taken unless the user chose a number. */
+fun Context.burst() = prefs().run { getInt(PREF_BURST, if (getBoolean(PREF_RAW_ON, false)) 3 else 5) }
+
 object Images {
     private val decoding = Dispatchers.IO.limitedParallelism(2)
     private val cache = object : LruCache<String, Bitmap>(24 * 1024) {
@@ -69,8 +72,8 @@ object Images {
 
 fun Activity.askText(title: String, initial: String, number: Boolean = false, done: (String) -> Unit) {
     val input = EditText(this).apply {
-        setText(initial)
-        setSelection(text.length)
+        // An old number is only shown as a hint, so that typing 3 on page 12 cannot give page 123.
+        if (number) hint = initial else { setText(initial); setSelection(text.length) }
         inputType = if (number) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
     }
     val pad = (24 * resources.displayMetrics.density).toInt()

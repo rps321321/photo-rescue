@@ -38,7 +38,8 @@ data class Item(
 ) {
     val isOverview get() = number == 0
     val label get() = if (isOverview) "Page $page · whole page" else "Page $page · photo $number"
-    val cover: Shot? get() = shots.firstOrNull { !it.rejected && it.role != Role.BACK }
+    /** The newest front, because a photo is taken again only when the older shot was not good enough. */
+    val cover: Shot? get() = shots.lastOrNull { !it.rejected && it.role == Role.FRONT } ?: shots.firstOrNull { !it.rejected && it.role != Role.BACK }
         ?: shots.firstOrNull { !it.rejected } ?: shots.firstOrNull()
     fun file(frame: Frame) = File(dir, frame.file)
 

@@ -13,9 +13,8 @@
         </FrameLayout>
         <LinearLayout android:id="@+id/shootControls" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="8dp">
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:baselineAligned="false" android:orientation="horizontal">
-                <Button android:id="@+id/page" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="56dp" android:layout_marginEnd="8dp" android:layout_weight="1" android:text="Next page" />
-                <Button android:id="@+id/exposure" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="56dp" android:layout_marginEnd="8dp" android:layout_weight="1" android:padding="2dp" />
-                <Button android:id="@+id/burst" style="@style/Widget.Material3.Button.OutlinedButton" android:padding="2dp" android:layout_width="0dp" android:layout_height="56dp" android:layout_weight="1" />
+                <Button android:id="@+id/previous" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="56dp" android:layout_marginEnd="8dp" android:layout_weight="1" android:text="Previous page" />
+                <Button android:id="@+id/page" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="56dp" android:layout_weight="1" android:text="Next page" />
             </LinearLayout>
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:baselineAligned="false" android:orientation="horizontal">
                 <Button android:id="@+id/overview" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="72dp" android:layout_marginEnd="8dp" android:layout_weight="1" android:text="Whole page" />
@@ -36,4 +35,5 @@
             <Button android:id="@+id/keep" android:layout_width="0dp" android:layout_height="72dp" android:layout_weight="2" android:text="Keep, next photo" android:textSize="18sp" />
         </LinearLayout>
     </LinearLayout>
+    <ImageView android:id="@+id/flying" android:layout_width="match_parent" android:layout_height="match_parent" android:importantForAccessibility="no" android:scaleType="fitCenter" android:visibility="gone" />
 </FrameLayout>

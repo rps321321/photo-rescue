@@ -63,7 +63,9 @@ class ItemActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         val dir = File(File(library.root, intent.getStringExtra(EXTRA_ALBUM).orEmpty()), intent.getStringExtra(EXTRA_ITEM).orEmpty())
+        val before = if (::item.isInitialized) item.shots.size else Int.MAX_VALUE
         item = library.loadItem(dir)?.takeIf { it.shots.isNotEmpty() } ?: return finish()
+        if (item.shots.size > before) index = item.shots.lastIndex // show the shot that was just added
         title = item.label
         note.setText(item.note)
         // Kept across pauses: the microphone prompt returns here after recording has already begun.
