@@ -1,14 +1,32 @@
 <resources>
-    <color name="accent">#8A4B2A</color>
     <style name="AppTheme" parent="Theme.Material3.Light">
-        <item name="colorPrimary">@color/accent</item>
+        <item name="colorPrimary">#8A4B2A</item>
         <item name="colorOnPrimary">#FFFFFF</item>
-        <item name="colorSecondaryContainer">#F1DFD3</item>
+        <item name="colorSecondaryContainer">#F3D9C8</item>
         <item name="colorOnSecondaryContainer">#3A1E0E</item>
+        <item name="android:colorBackground">#FFFAF6</item>
+        <item name="colorSurface">#FFFAF6</item>
+        <item name="colorOnSurface">#241A14</item>
+        <item name="colorOnSurfaceVariant">#5A4A40</item>
+        <item name="colorOutline">#A08D80</item>
+        <item name="colorSurfaceContainerLow">#FBF1EA</item>
+        <item name="colorSurfaceContainer">#FFFAF6</item>
+        <item name="colorSurfaceContainerHigh">#FBF1EA</item>
+        <item name="colorSurfaceContainerHighest">#F9ECE3</item>
+        <item name="android:statusBarColor">#FFFAF6</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">#FFFAF6</item>
+        <item name="android:windowLightNavigationBar">true</item>
     </style>
     <style name="AppTheme.Dark" parent="Theme.Material3.Dark.NoActionBar">
         <item name="colorPrimary">#F2B997</item>
         <item name="colorOnPrimary">#3A1E0E</item>
+        <item name="colorSecondaryContainer">#4A392E</item>
+        <item name="colorOnSecondaryContainer">#FFDCC6</item>
+        <item name="colorSurfaceContainerHigh">#2B221D</item>
+        <item name="colorOutline">#8D7A6E</item>
         <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:statusBarColor">@android:color/black</item>
+        <item name="android:navigationBarColor">@android:color/black</item>
     </style>
 </resources>

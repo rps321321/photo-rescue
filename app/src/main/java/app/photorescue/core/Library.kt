@@ -11,9 +11,10 @@ import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
-/** One camera frame, stored exactly as the camera delivered it. */
-data class Frame(val file: String, val sha256: String, val sharpness: Double = 0.0)
+/** One camera frame, stored exactly as the camera delivered it. [raw] is the unprocessed sensor data (DNG), if the phone provides it. */
+data class Frame(val file: String, val sha256: String, val sharpness: Double = 0.0, val raw: String = "", val rawSha256: String = "")
 
 /** A burst taken with one press of the shutter. */
 data class Shot(
@@ -64,6 +65,10 @@ object Role {
  * `<root>/<album>/<item>/` holds the frames and an item.json describing them.
  */
 class Library(val root: File) {
+    private val cache = ConcurrentHashMap<File, Item>()
+
+    /** Forces the next read to come from storage. */
+    fun forget() = cache.clear()
 
     fun albums(): List<Album> = dirs(root).sortedByDescending { it.name }.map { dir ->
         // A folder whose album.json cannot be read is still shown, never hidden.
@@ -83,7 +88,7 @@ class Library(val root: File) {
     fun renameAlbum(album: Album, title: String) =
         writeJson(File(album.dir, ALBUM_JSON), JSONObject().put("title", title))
 
-    fun items(album: Album): List<Item> = dirs(album.dir).mapNotNull(::loadItem)
+    fun items(album: Album): List<Item> = dirs(album.dir).mapNotNull { dir -> cache[dir] ?: loadItem(dir)?.also { cache[dir] = it } }
         .sortedWith(compareBy({ it.page }, { it.number }, { it.dir.name }))
 
     fun newItem(album: Album, page: Int, overview: Boolean): Item {
@@ -94,6 +99,19 @@ class Library(val root: File) {
         val kind = if (overview) "overview" else "photo-%03d".format(Locale.ROOT, number)
         val name = "page-%03d_%s_%s".format(Locale.ROOT, page, kind, stamp())
         return Item(File(album.dir, name), page, number)
+    }
+
+    class Summary(val photos: Int, val pages: Int, val newest: String, val cover: Item?)
+
+    /** Worked out from folder names, so the album list opens quickly however many photos there are. */
+    fun summary(album: Album): Summary {
+        val named = dirs(album.dir).sortedBy { it.name }.mapNotNull { d -> NAME.find(d.name)?.let { d to it.groupValues } }
+        return Summary(
+            photos = named.count { it.second[2].isNotEmpty() },
+            pages = named.distinctBy { it.second[1] }.size,
+            newest = named.maxOfOrNull { it.first.name.takeLast(stamp().length) }.orEmpty(),
+            cover = named.firstNotNullOfOrNull { (d, _) -> loadItem(d) },
+        )
     }
 
     /** The page most recently worked on. */
@@ -127,7 +145,7 @@ class Library(val root: File) {
         val shots = JSONArray()
         item.shots.forEach { s ->
             val frames = JSONArray()
-            s.frames.forEach { frames.put(JSONObject().put("file", it.file).put("sha256", it.sha256).put("sharpness", it.sharpness)) }
+            s.frames.forEach { frames.put(JSONObject().put("file", it.file).put("sha256", it.sha256).put("sharpness", it.sharpness).put("raw", it.raw).put("rawSha256", it.rawSha256)) }
             shots.put(
                 JSONObject().put("id", s.id).put("role", s.role).put("best", s.best)
                     .put("rejected", s.rejected).put("info", JSONObject(s.info)).put("frames", frames),
@@ -137,12 +155,14 @@ class Library(val root: File) {
             target,
             JSONObject().put("page", item.page).put("number", item.number).put("note", item.note).put("shots", shots),
         )
+        cache.remove(item.dir)
     }
 
     /** Writes a frame, forces it to storage, then reads it back to prove it was stored correctly. */
     fun saveFrame(item: Item, name: String, bytes: ByteArray): Frame {
         makeDir(item.dir)
         val file = File(item.dir, name)
+        cache.remove(item.dir)
         if (!file.createNewFile()) throw IOException("$name already exists")
         FileOutputStream(file).use { it.write(bytes); it.flush(); it.fd.sync() }
         val expected = sha256(bytes)
@@ -150,12 +170,26 @@ class Library(val root: File) {
         return Frame(name, expected)
     }
 
+    /** Stores the sensor data belonging to [frame], with the same read-back check. */
+    fun saveRaw(item: Item, frame: Frame, source: File): Frame {
+        val file = File(item.dir, frame.file.removeSuffix(".jpg") + ".dng")
+        cache.remove(item.dir)
+        if (!file.createNewFile()) throw IOException("${file.name} already exists")
+        val expected = sha256(source)
+        FileOutputStream(file).use { out -> source.inputStream().use { it.copyTo(out, 1 shl 16) }; out.flush(); out.fd.sync() }
+        if (sha256(file) != expected) throw IOException("${file.name} was not stored correctly")
+        return frame.copy(raw = file.name, rawSha256 = expected)
+    }
+
     /** Only ever removes shots the user has explicitly rejected and replaced. */
     fun deleteRejected(album: Album) = items(album).forEach { item ->
         val gone = item.deletable
         if (gone.isEmpty()) return@forEach
         saveItem(item.copy(shots = item.shots - gone))
-        gone.flatMap { it.frames }.forEach { item.file(it).delete() }
+        gone.flatMap { it.frames }.forEach {
+            item.file(it).delete()
+            if (it.raw.isNotEmpty()) File(item.dir, it.raw).delete()
+        }
     }
 
     private fun readItemJson(dir: File) = runCatching { JSONObject(File(dir, ITEM_JSON).readText()) }.getOrNull()
@@ -164,7 +198,7 @@ class Library(val root: File) {
         val info = o.optJSONObject("info") ?: JSONObject()
         return Shot(
             o.optString("id"), o.optString("role", Role.RECOVERED),
-            o.optJSONArray("frames").objects().map { Frame(it.getString("file"), it.optString("sha256"), it.optDouble("sharpness", 0.0)) },
+            o.optJSONArray("frames").objects().map { Frame(it.getString("file"), it.optString("sha256"), it.optDouble("sharpness", 0.0), it.optString("raw"), it.optString("rawSha256")) },
             o.optInt("best"), o.optBoolean("rejected"),
             info.keys().asSequence().associateWith { info.optString(it) },
         )
@@ -175,7 +209,7 @@ class Library(val root: File) {
         const val ITEM_JSON = "item.json"
         private val NAME = Regex("""^page-(\d+)_(?:photo-(\d+)|overview)""")
 
-        fun stamp(): String = SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.ROOT).format(Date())
+        fun stamp(time: Long = System.currentTimeMillis()): String = SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.ROOT).format(Date(time))
 
         fun safeName(title: String) =
             title.replace(Regex("""[^\p{L}\p{M}\p{N}]+"""), "-").trim('-').take(40).ifEmpty { "album" }
@@ -210,7 +244,7 @@ class Library(val root: File) {
         }
 
         private fun makeDir(dir: File) {
-            if (!dir.isDirectory && !dir.mkdirs()) throw IOException("Could not create folder ${dir.path}")
+            if (!dir.mkdirs() && !dir.isDirectory) throw IOException("Could not create folder ${dir.path}")
         }
 
         private fun dirs(parent: File) = parent.listFiles { f -> f.isDirectory }?.toList() ?: emptyList()

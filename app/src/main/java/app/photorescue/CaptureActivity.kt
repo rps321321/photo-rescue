@@ -13,6 +13,9 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
+import android.media.AudioManager
+import android.media.MediaActionSound
+import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -29,6 +32,7 @@ import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.AspectRatio
@@ -57,8 +61,12 @@ import app.photorescue.core.Role
 import app.photorescue.core.Shot
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -76,6 +84,9 @@ import kotlin.math.sqrt
 
 const val PREF_BURST = "burst"
 const val DEFAULT_BURST = 5
+const val PREF_FRAME_BYTES = "frameBytes"
+private const val PREF_RAW_WORKS = "rawWorks"
+private const val PREF_RAW_BROKEN = "rawBroken"
 const val MIN_FREE = 300_000_000L
 private val SHUTTER_KEYS = setOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_HEADSETHOOK)
 
@@ -91,8 +102,13 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
 
     private var camera: Camera? = null
     private lateinit var capture: ImageCapture
+    private var useRaw = false
+    private var untouched = emptyMap<String, String>()
     private var focusPoint: Pair<Float, Float>? = null
     private var busy = false
+    private val saver = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
+    private val tones = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 80) }.getOrNull()
+    private val sound = MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) }
     private var motion = 0f
     private val gravity = FloatArray(3)
 
@@ -125,6 +141,7 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
         renumber()
         wireButtons()
         if (fixedItem) chooseRole()
+        else if (!prefs().getBoolean("helped", false)) { prefs().edit().putBoolean("helped", true).apply(); showHelp() }
         onBackPressedDispatcher.addCallback(this) {
             when {
                 busy -> Unit
@@ -140,6 +157,8 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
     private fun wireButtons() {
         button(R.id.shutter).setOnClickListener { shoot(overview = false) }
         button(R.id.overview).setOnClickListener { shoot(overview = true) }
+        button(R.id.done).setOnClickListener { onBackPressedDispatcher.onBackPressed() }
+        button(R.id.help).setOnClickListener { if (!busy) showHelp() }
         button(R.id.page).setOnClickListener { if (!busy) { page++; renumber() } }
         findViewById<View>(R.id.title).setOnClickListener {
             if (!busy && item == null) askText("Go to page", "$page", number = true) { t ->
@@ -177,14 +196,25 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
     private fun updateTitle() {
         val current = item
         findViewById<TextView>(R.id.title).text =
-            if (current == null) "Page $page · photo $nextNumber" else "${current.label} · ${Role.label(role).lowercase()}"
-        button(R.id.burst).text = "${burst()} frames"
+            if (current == null) "Page $page · photo $nextNumber ▾" else "${current.label} · ${Role.label(role).lowercase()}"
+        button(R.id.burst).text = "${burst()} frames\nper photo"
         button(R.id.overview).isEnabled = current == null
         button(R.id.page).isEnabled = current == null
         val state = camera?.cameraInfo?.exposureState
         val ev = state?.let { it.exposureCompensationIndex * it.exposureCompensationStep.toFloat() } ?: 0f
-        button(R.id.exposure).text = when { ev > 0.1f -> "Brighter"; ev < -0.1f -> "Darker"; else -> "Normal light" }
+        button(R.id.exposure).text = "Brightness\n" + when { ev > 0.1f -> "higher"; ev < -0.1f -> "lower"; else -> "normal" }
     }
+
+    private fun showHelp() = MaterialAlertDialogBuilder(this).setTitle("For the best scans")
+        .setMessage(
+            "• Lay the album flat near a window. Turn the room lights off.\n\n" +
+                "• Rest the phone on a stand, about 14 cm above the photo.\n\n" +
+                "• Fill most of the picture with the photo, leaving a small border.\n\n" +
+                "• Press a volume button to take the photo without shaking the phone. Press it again to keep the photo.\n\n" +
+                "• Shiny photo? Tap Fix glare after the shot, move the light or album a little, and shoot again." +
+                if (untouched.isEmpty()) "" else "\n\nPhotos are saved exactly as the camera delivers them.\n" +
+                    "Camera smoothing: ${untouched["smoothing"]}\nCamera sharpening: ${untouched["sharpening"]}\nRAW: ${untouched["raw"]}",
+        ).setPositiveButton("Got it", null).show()
 
     private fun chooseRole() {
         val roles = listOf(Role.FRONT, Role.BACK, Role.ANGLE, Role.PART)
@@ -197,7 +227,7 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
         try {
             val provider = ProcessCameraProvider.getInstance(this@CaptureActivity).await()
             val fourByThree = AspectRatioStrategy(AspectRatio.RATIO_4_3, AspectRatioStrategy.FALLBACK_RULE_AUTO)
-            capture = ImageCapture.Builder()
+            val builder = ImageCapture.Builder()
                 // Not MAXIMIZE_QUALITY: that mode refocuses before every frame and would break our focus lock.
                 // Quality comes from the full resolution and JPEG 100 set below.
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
@@ -208,7 +238,11 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
                     ResolutionSelector.Builder().setAspectRatioStrategy(fourByThree)
                         .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
                         .setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE).build(),
-                ).build()
+                )
+            untouched = askForUntouchedPictures(provider, builder)
+            useRaw = untouched["raw"] == "on"
+            if (useRaw) builder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
+            capture = builder.build()
             val view = Preview.Builder().setTargetRotation(Surface.ROTATION_0)
                 .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(fourByThree).build()).build()
             preview.scaleType = PreviewView.ScaleType.FIT_CENTER // show exactly what will be saved
@@ -217,6 +251,31 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
             camera = provider.bindToLifecycle(this@CaptureActivity, CameraSelector.DEFAULT_BACK_CAMERA, view, capture)
             updateTitle()
         } catch (e: CancellationException) { throw e } catch (e: Exception) { showError(e) }
+    }
+
+    /**
+     * The camera chip normally smooths noise and sharpens before we receive the picture, which cannot be undone.
+     * Asks it not to wherever it allows that, and returns what this phone offers.
+     */
+    private fun askForUntouchedPictures(provider: ProcessCameraProvider, builder: ImageCapture.Builder): Map<String, String> {
+        val info = Camera2CameraInfo.from(provider.getCameraInfo(CameraSelector.DEFAULT_BACK_CAMERA))
+        val request = Camera2Interop.Extender(builder)
+        val noise = info.getCameraCharacteristic(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: intArrayOf()
+        val edge = info.getCameraCharacteristic(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES) ?: intArrayOf()
+        val formats = ImageCapture.getImageCaptureCapabilities(provider.getCameraInfo(CameraSelector.DEFAULT_BACK_CAMERA)).supportedOutputFormats
+        val smoothingOff = CaptureRequest.NOISE_REDUCTION_MODE_OFF in noise
+        val sharpeningOff = CaptureRequest.EDGE_MODE_OFF in edge
+        if (smoothingOff) request.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_OFF)
+        if (sharpeningOff) request.setCaptureRequestOption(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
+        return mapOf(
+            "smoothing" to if (smoothingOff) "off" else "cannot be turned off",
+            "sharpening" to if (sharpeningOff) "off" else "cannot be turned off",
+            "raw" to when {
+                ImageCapture.OUTPUT_FORMAT_RAW_JPEG !in formats -> "not offered by this phone"
+                prefs().getBoolean(PREF_RAW_BROKEN, false) -> "offered, but did not work"
+                else -> "on"
+            },
+        )
     }
 
     private fun stepExposure() {
@@ -252,7 +311,34 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
         withTimeoutOrNull(2000) { runCatching { Camera2CameraControl.from(cam.cameraControl).setCaptureRequestOptions(options.build()).await() } }
     }
 
-    private suspend fun takeFrame(): ByteArray = suspendCancellableCoroutine { waiting ->
+    private class Captured(val jpeg: ByteArray, val raw: File?)
+
+    private suspend fun takeFrame(): Captured = if (useRaw) takeRawFrame() else Captured(takeJpeg(), null)
+
+    /** One exposure, delivered both as untouched sensor data and as a JPEG. */
+    private suspend fun takeRawFrame(): Captured {
+        val raw = File.createTempFile("frame", ".dng", cacheDir)
+        val jpeg = File.createTempFile("frame", ".jpg", cacheDir)
+        try {
+            suspendCancellableCoroutine { waiting ->
+                var saved = 0
+                capture.takePicture(
+                    ImageCapture.OutputFileOptions.Builder(raw).build(), ImageCapture.OutputFileOptions.Builder(jpeg).build(),
+                    ContextCompat.getMainExecutor(this),
+                    object : ImageCapture.OnImageSavedCallback {
+                        override fun onImageSaved(result: ImageCapture.OutputFileResults) { if (++saved == 2 && waiting.isActive) waiting.resume(Unit) }
+                        override fun onError(e: ImageCaptureException) { if (waiting.isActive) waiting.resumeWithException(e) }
+                    },
+                )
+            }
+            return Captured(withContext(Dispatchers.IO) { jpeg.readBytes() }, raw)
+        } catch (e: Throwable) {
+            raw.delete()
+            throw e
+        } finally { jpeg.delete() }
+    }
+
+    private suspend fun takeJpeg(): ByteArray = suspendCancellableCoroutine { waiting ->
         capture.takePicture(
             ContextCompat.getMainExecutor(this),
             object : ImageCapture.OnImageCapturedCallback() {
@@ -265,7 +351,7 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
         )
     }
 
-    private fun shoot(overview: Boolean) {
+    private fun shoot(overview: Boolean, touched: Boolean = true) {
         if (busy || camera == null) return
         if (freeBytes() < MIN_FREE) return showError(IOException("The phone is almost full. Copy your photos to an SD card or PC and free some space first."))
         setBusy(true)
@@ -273,11 +359,13 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
             var target = item
             val stamp = Library.stamp()
             val frames = mutableListOf<Frame>()
+            val saves = mutableListOf<Deferred<Frame>>()
+            var rawFailure: Exception? = null
             var failure: Exception? = null
             var focused = false
             try {
                 flash("Hands off the phone…", keep = true)
-                delay(2000)
+                delay(if (touched) 1000 else 300) // the wait for stillness below does the rest
                 focused = focus()
                 delay(400) // let exposure and white balance settle on the metered area
                 lockExposure(true)
@@ -286,15 +374,35 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
                 val total = if (overview) 2 else burst()
                 for (n in 1..total) {
                     flash("Hold still  $n / $total", keep = true)
-                    val bytes = withTimeoutOrNull(15_000) { takeFrame() } ?: throw IOException("The camera did not respond.")
+                    val shot = try {
+                        withTimeoutOrNull(15_000) { takeFrame() } ?: throw IOException("The camera did not respond.")
+                    } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                        if (!useRaw || prefs().getBoolean(PREF_RAW_WORKS, false)) throw e
+                        // Some phones claim RAW support that does not work. Never let that stop the scanning.
+                        prefs().edit().putBoolean(PREF_RAW_BROKEN, true).apply()
+                        startCamera()
+                        throw IOException("RAW does not work on this phone, so it is now off. Please take the photo again.")
+                    }
+                    if (useRaw) prefs().edit().putBoolean(PREF_RAW_WORKS, true).apply()
                     val into = target
-                    frames += withContext(NonCancellable + Dispatchers.IO) {
-                        library.saveFrame(into, "${role}_${stamp}_$n.jpg", bytes).copy(sharpness = sharpness(bytes))
+                    val name = "${role}_${stamp}_$n.jpg"
+                    // Saved in the background while the next frame is taken, which shortens the burst.
+                    saves += saver.async {
+                        val frame = library.saveFrame(into, name, shot.jpeg).copy(sharpness = sharpness(shot.jpeg))
+                        if (shot.raw == null) return@async frame
+                        try { library.saveRaw(into, frame, shot.raw) } catch (e: Exception) {
+                            rawFailure = e // the JPEG is safe, so keep it
+                            frame
+                        } finally { shot.raw.delete() }
                     }
                 }
+                sound.play(MediaActionSound.SHUTTER_CLICK) // safe to move the phone now
+                flash("Saving…", keep = true)
             } catch (e: Exception) { failure = e }
             // Whatever was captured is recorded, even if the burst was interrupted.
             withContext(NonCancellable) {
+                saves.forEach { save -> try { frames += save.await() } catch (e: Exception) { failure = failure ?: e } }
+                failure = failure ?: rawFailure
                 try {
                     if (frames.isNotEmpty()) {
                         val into = target!!
@@ -303,6 +411,8 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
                         withContext(Dispatchers.IO) { library.saveItem(updated) }
                         item = updated
                         lastShot = shot
+                        val bytes = frames.sumOf { File(into.dir, it.file).length() + if (it.raw.isEmpty()) 0 else File(into.dir, it.raw).length() }
+                        prefs().edit().putLong(PREF_FRAME_BYTES, bytes / frames.size).apply()
                     }
                 } catch (e: Exception) { failure = failure ?: e }
                 lockExposure(false)
@@ -325,6 +435,7 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
         val info = buildMap {
             put("size", "${size.outWidth}x${size.outHeight}")
             put("focused", "$focused")
+            putAll(untouched)
             put("burntOut", "%.4f".format(java.util.Locale.ROOT, ImageCheck.burntOut(pixels)))
             put("tilt", "%.1f".format(java.util.Locale.ROOT, tilt()))
             exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)?.let { put("iso", it) }
@@ -354,6 +465,7 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
     private fun showReview(shot: Shot) {
         val current = item ?: return
         review.visibility = View.VISIBLE
+        findViewById<View>(R.id.shootControls).visibility = View.INVISIBLE
         val warnings = buildList {
             if (shot.info["focused"] != "true") add("Focus was not confirmed. Zoom in and check it.")
             if (shot.frames.maxOf { it.sharpness } > 2 * shot.frames.minOf { it.sharpness }) add("The phone moved during the burst.")
@@ -361,20 +473,25 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
             if ((shot.info["burntOut"]?.toDoubleOrNull() ?: 0.0) > 0.02) add("Some areas are pure white: check for glare.")
             if ((shot.info["tilt"]?.toDoubleOrNull() ?: 0.0) > 4) add("The phone was tilted.")
         }
-        val header = "Saved ${shot.frames.size} frames · ${shot.info["size"]} · ISO ${shot.info["iso"] ?: "?"}"
+        // Heard from across the table: one tone for a good scan, another for one that needs a look.
+        tones?.startTone(if (warnings.isEmpty()) ToneGenerator.TONE_PROP_ACK else ToneGenerator.TONE_PROP_NACK)
+        val header = "Saved ${shot.frames.size} frames${if (shot.frames.all { it.raw.isNotEmpty() }) " + RAW" else ""} · ${shot.info["size"]} · ISO ${shot.info["iso"] ?: "?"}"
         findViewById<TextView>(R.id.verdict).text =
             header + "\n" + if (warnings.isEmpty()) "Double-tap a face to check it is sharp." else warnings.joinToString("\n") { "⚠ $it" }
         listOf(R.id.addBack, R.id.addAngle, R.id.addPart).forEach { button(it).isEnabled = !current.isOverview }
         val view = findViewById<ZoomImageView>(R.id.reviewImage)
         view.setImageBitmap(null)
         lifecycleScope.launch {
-            val bitmap = withContext(Dispatchers.IO) { Images.decode(current.file(shot.bestFrame), 1) }
-            if (lastShot === shot && review.visibility == View.VISIBLE) view.setImageBitmap(bitmap)
+            for (sample in listOf(4, 1)) { // a quick version first, then full detail
+                val bitmap = withContext(Dispatchers.IO) { Images.decode(current.file(shot.bestFrame), sample) }
+                if (lastShot === shot && review.visibility == View.VISIBLE) view.setImageBitmap(bitmap)
+            }
         }
     }
 
     private fun closeReview() {
         review.visibility = View.GONE
+        findViewById<View>(R.id.shootControls).visibility = View.VISIBLE
         findViewById<ZoomImageView>(R.id.reviewImage).setImageBitmap(null)
         lastShot = null
     }
@@ -388,7 +505,19 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
         renumber()
     }
 
-    private fun addTo(next: String) { closeReview(); focusPoint = null; role = next; updateTitle() }
+    private fun addTo(next: String) {
+        closeReview()
+        focusPoint = null
+        role = next
+        updateTitle()
+        flash(
+            when (next) {
+                Role.BACK -> "Turn the photo over, then take it"
+                Role.ANGLE -> "Move the light or album a little so the glare shifts, then take it"
+                else -> "Move closer and take one part. Overlap each part by a third"
+            }, millis = 4000,
+        )
+    }
 
     /** The unwanted shot is only marked as rejected; nothing is deleted here. */
     private fun retake() {
@@ -405,7 +534,7 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
     /** Volume keys, including those on wired earphones, work as a shutter so the phone need not be touched. */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (keyCode !in SHUTTER_KEYS) return super.onKeyDown(keyCode, event)
-        if (event.repeatCount == 0 && review.visibility != View.VISIBLE) shoot(overview = false)
+        if (event.repeatCount == 0 && !busy) { if (review.visibility == View.VISIBLE) keep() else shoot(overview = false, touched = false) }
         return true
     }
 
@@ -417,10 +546,10 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
         listOf(R.id.overview, R.id.page).forEach { button(it).isEnabled = !value && item == null }
     }
 
-    private fun flash(text: String, keep: Boolean = false) {
+    private fun flash(text: String, keep: Boolean = false, millis: Long = 1500) {
         message.text = text
         message.visibility = View.VISIBLE
-        if (!keep) message.postDelayed({ if (!busy && message.text == text) message.visibility = View.GONE }, 1500)
+        if (!keep) message.postDelayed({ if (!busy && message.text == text) message.visibility = View.GONE }, millis)
     }
 
     override fun onResume() {
@@ -429,6 +558,8 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
     }
 
     override fun onPause() { super.onPause(); sensors.unregisterListener(this) }
+
+    override fun onDestroy() { super.onDestroy(); sound.release(); tones?.release() }
 
     override fun onSensorChanged(event: SensorEvent) {
         var change = 0f

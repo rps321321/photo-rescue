@@ -12,6 +12,9 @@ android {
     }
     buildTypes {
         release {
+            isMinifyEnabled = true // smaller download and quicker start
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             // One key for every build, so each version installs over the last one. Losing it ends updates.
             signingConfig = signingConfigs.getByName("debug")
         }

@@ -2,6 +2,7 @@ package app.photorescue.core
 
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 
 class CheckResult(val hashes: Map<String, String>, val problems: List<String>)
 
@@ -14,16 +15,30 @@ interface CopyTarget {
     fun write(path: String, source: File)
 }
 
+/** A folder reachable by path, such as an SD card once file access is allowed. */
+class FolderTarget(private val root: File) : CopyTarget {
+    override fun hash(path: String) = File(root, path).takeIf { it.isFile }?.let { Library.sha256(it) }
+    override fun write(path: String, source: File) {
+        val file = File(root, path)
+        file.parentFile?.mkdirs()
+        FileOutputStream(file).use { out -> source.inputStream().use { it.copyTo(out, 1 shl 16) }; out.flush(); out.fd.sync() }
+    }
+}
+
 object Transfer {
     const val CHECKSUMS = "checksums.sha256"
 
     /** Re-reads every stored file, compares it with the fingerprint taken at capture, and writes the checksum list. */
     fun check(library: Library, progress: (done: Int, total: Int) -> Unit): CheckResult {
+        library.forget()
         val root = library.root
         val problems = mutableListOf<String>()
         val recorded = mutableMapOf<String, String>()
         library.albums().flatMap { library.items(it) }.forEach { item ->
-            item.shots.flatMap { it.frames }.forEach { recorded[path(root, item.file(it))] = it.sha256 }
+            item.shots.flatMap { it.frames }.forEach {
+                recorded[path(root, item.file(it))] = it.sha256
+                if (it.raw.isNotEmpty()) recorded[path(root, File(item.dir, it.raw))] = it.rawSha256
+            }
         }
         val hidden = library.unreadable()
         if (hidden.isNotEmpty()) {
@@ -69,7 +84,7 @@ object Transfer {
                     target.write(path, File(root, path))
                     written++
                     // Photos never change, so a different one on the card means the card or an earlier copy failed.
-                    if (before != null && path.endsWith(".jpg")) problems += "Was damaged on the card and has been replaced: $path"
+                    if (before != null && (path.endsWith(".jpg") || path.endsWith(".dng"))) problems += "Was damaged on the card and has been replaced: $path"
                     if (target.hash(path) != hash) problems += "Copy does not match: $path"
                 }
             } catch (e: Exception) {

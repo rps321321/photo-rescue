@@ -21,6 +21,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import app.photorescue.core.Album
+import app.photorescue.core.Library
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -28,7 +29,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 class MainActivity : AppCompatActivity() {
-    private class Row(val album: Album, val photos: Int, val pages: Int, val cover: File?, val newest: Long)
+    private class Row(val album: Album, val photos: Int, val pages: Int, val cover: File?, val newest: String)
 
     private var rows = emptyList<Row>()
     private var hidden = 0 // photo folders from an earlier installation that we may not read yet
@@ -108,13 +109,14 @@ class MainActivity : AppCompatActivity() {
             hidden = if (access) 0 else withContext(Dispatchers.IO) { library.unreadable().size }
             rows = withContext(Dispatchers.IO) {
                 library.albums().map { album ->
-                    val items = library.items(album)
-                    val cover = items.firstNotNullOfOrNull { i -> i.cover?.let { i.file(it.bestFrame) } }
-                    Row(album, items.count { !it.isOverview }, items.distinctBy { it.page }.size, cover, items.maxOfOrNull { it.dir.lastModified() } ?: 0)
+                    val sum = library.summary(album)
+                    Row(album, sum.photos, sum.pages, sum.cover?.let { i -> i.cover?.let { i.file(it.bestFrame) } }, sum.newest)
                 }
             }
             findViewById<RecyclerView>(R.id.list).adapter?.notifyDataSetChanged()
             findViewById<View>(R.id.empty).visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+            val photos = rows.sumOf { it.photos }
+            findViewById<TextView>(R.id.total).text = "${count(photos, "photo")} saved"
             findViewById<TextView>(R.id.status).text = status()
         }
     }
@@ -123,15 +125,14 @@ class MainActivity : AppCompatActivity() {
         val free = freeBytes()
         val burst = prefs().getInt(PREF_BURST, DEFAULT_BURST)
         val lastCopy = prefs().getLong(PREF_LAST_COPY, 0)
-        val photos = rows.sumOf { it.photos }
         val copy = when {
-            rows.isEmpty() -> ""
-            lastCopy == 0L -> "\n⚠ No second copy yet. These photos exist only on this phone."
-            rows.any { it.newest > lastCopy } -> "\n⚠ New photos since your last second copy."
+            rows.sumOf { it.photos } == 0 -> ""
+            lastCopy == 0L -> "\n⚠ No second copy yet. If this phone is lost, so are these photos."
+            rows.any { it.newest > Library.stamp(lastCopy) } -> "\n⚠ New photos since your last second copy."
             else -> "\nSecond copy made ${DateUtils.getRelativeTimeSpanString(lastCopy)}."
         }
-        val room = (free - MIN_FREE).coerceAtLeast(0) / (burst * 4_500_000L)
-        return "$photos photos saved · ${Formatter.formatFileSize(this, free)} free, room for about $room more$copy" +
+        val room = (free - MIN_FREE).coerceAtLeast(0) / (burst * prefs().getLong(PREF_FRAME_BYTES, 4_500_000L).coerceAtLeast(1))
+        return "Room for about $room more (${Formatter.formatFileSize(this, free)} free)$copy" +
             if (hidden > 0) "\n⚠ $hidden earlier photos are safe but hidden. Tap Allow file access." else ""
     }
 
@@ -142,7 +143,7 @@ class MainActivity : AppCompatActivity() {
         override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
             val row = rows[position]
             holder.itemView.findViewById<TextView>(R.id.title).text = row.album.title
-            holder.itemView.findViewById<TextView>(R.id.detail).text = "${row.photos} photos · ${row.pages} pages"
+            holder.itemView.findViewById<TextView>(R.id.detail).text = "${count(row.photos, "photo")} · ${count(row.pages, "page")}"
             Images.thumbnail(this@MainActivity, holder.itemView.findViewById<ImageView>(R.id.thumb), row.cover)
             holder.itemView.setOnClickListener { open(row.album) }
         }

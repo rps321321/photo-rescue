@@ -79,6 +79,21 @@ class LibraryTest {
         assertFalse(File(drop.dir, "b.jpg").exists())
     }
 
+    @Test fun rawIsRecordedCheckedAndDeletedWithItsShot() {
+        val item = shoot()
+        val source = tmp.newFile().apply { writeText("sensor data") }
+        val withRaw = item.shots[0].copy(frames = listOf(lib.saveRaw(item, item.shots[0].frames[0], source)))
+        lib.saveItem(item.copy(shots = listOf(withRaw)))
+        assertEquals(withRaw, lib.items(album).single().shots.single())
+        val dng = File(item.dir, "front_1.dng")
+        dng.writeText("sensor dat!")
+        assertTrue(Transfer.check(lib) { _, _ -> }.problems.single().endsWith(".dng"))
+        val better = Shot("s2", Role.FRONT, listOf(lib.saveFrame(item, "c.jpg", byteArrayOf(2))))
+        lib.saveItem(item.copy(shots = listOf(withRaw.copy(rejected = true), better)))
+        lib.deleteRejected(album)
+        assertFalse(dng.exists())
+    }
+
     @Test fun onlyImageIsKeptEvenWhenRejected() {
         val item = shoot()
         val back = Shot("s2", Role.BACK, listOf(lib.saveFrame(item, "back.jpg", byteArrayOf(2))))
@@ -129,6 +144,14 @@ class LibraryTest {
         target.files[target.files.keys.single { it.endsWith(".jpg") }] = byteArrayOf(0) // card lost it
         val again = Transfer.copy(lib.root, Transfer.check(lib) { _, _ -> }, target) { _, _ -> }
         assertEquals(1 to 1, again.written to again.problems.size)
+    }
+
+    @Test fun copiesToAFolder() {
+        val item = shoot()
+        val card = File(tmp.root, "card/PhotoRescue")
+        val copy = Transfer.copy(lib.root, Transfer.check(lib) { _, _ -> }, FolderTarget(card)) { _, _ -> }
+        assertEquals(4 to 0, copy.written to copy.problems.size)
+        assertEquals("jpeg", File(card, "${album.dir.name}/${item.dir.name}/front_1.jpg").readText())
     }
 
     @Test fun badCopyIsReported() {

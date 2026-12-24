@@ -32,7 +32,7 @@ def verify(root):
 
     with ThreadPoolExecutor(4) as pool:
         problems = [p for p in pool.map(check, sorted(expected)) if p]
-    present = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.suffix in (".jpg", ".json")}
+    present = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.suffix in (".jpg", ".dng", ".json", ".aac")}
     return len(expected) - len(problems), problems, sorted(present - set(expected))
 
 

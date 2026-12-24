@@ -27,6 +27,8 @@ const val EXTRA_ITEM = "item"
 /** Shared storage, so the photos survive the app being uninstalled and are visible over USB. */
 val library = Library(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS), "PhotoRescue"))
 
+fun count(n: Int, thing: String) = if (n == 1) "1 $thing" else "$n ${thing}s"
+
 fun freeBytes(): Long = Environment.getExternalStorageDirectory().usableSpace
 
 fun Context.prefs() = getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -45,12 +47,20 @@ object Images {
         return Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(degrees.toFloat()) }, true)
     }
 
+    /** The camera's built-in thumbnail loads far faster than decoding 8 megapixels. */
+    private fun small(file: File): Bitmap? {
+        val exif = runCatching { ExifInterface(file) }.getOrNull()
+        val thumb = exif?.thumbnailBitmap?.takeIf { it.width >= 300 || it.height >= 300 } ?: return decode(file, 8)
+        val turn = Matrix().apply { postRotate(exif.rotationDegrees.toFloat()) }
+        return Bitmap.createBitmap(thumb, 0, 0, thumb.width, thumb.height, turn, true)
+    }
+
     fun thumbnail(owner: LifecycleOwner, view: ImageView, file: File?) {
         view.tag = file?.path
         view.setImageBitmap(file?.let { cache.get(it.path) })
         if (file == null || view.drawable != null && cache.get(file.path) != null) return
         owner.lifecycleScope.launch {
-            val bitmap = withContext(decoding) { if (view.tag == file.path) decode(file, 8) else null } ?: return@launch
+            val bitmap = withContext(decoding) { if (view.tag == file.path) small(file) else null } ?: return@launch
             cache.put(file.path, bitmap)
             if (view.tag == file.path) view.setImageBitmap(bitmap)
         }

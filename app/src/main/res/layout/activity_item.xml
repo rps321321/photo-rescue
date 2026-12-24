@@ -2,11 +2,15 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
     <app.photorescue.ZoomImageView android:id="@+id/image" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:background="@android:color/black" android:contentDescription="Captured photo" />
     <TextView android:id="@+id/info" android:layout_width="match_parent" android:layout_height="wrap_content" android:padding="12dp" />
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:paddingHorizontal="8dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:baselineAligned="false" android:orientation="horizontal" android:paddingHorizontal="8dp">
         <Button android:id="@+id/prev" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="56dp" android:layout_marginEnd="8dp" android:layout_weight="1" android:text="Previous" />
         <Button android:id="@+id/next" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="56dp" android:layout_marginEnd="8dp" android:layout_weight="1" android:text="Next" />
         <Button android:id="@+id/reject" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="56dp" android:layout_weight="1" android:text="Reject" />
     </LinearLayout>
     <EditText android:id="@+id/note" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_margin="8dp" android:hint="Who, when, where?" android:inputType="textCapSentences|textMultiLine" android:maxLines="4" android:minHeight="56dp" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="4dp" android:baselineAligned="false" android:orientation="horizontal" android:paddingHorizontal="8dp">
+        <Button android:id="@+id/record" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="56dp" android:layout_marginEnd="8dp" android:layout_weight="1" android:text="Record a story" />
+        <Button android:id="@+id/play" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="56dp" android:layout_weight="1" />
+    </LinearLayout>
     <Button android:id="@+id/more" android:layout_width="match_parent" android:layout_height="56dp" android:layout_marginHorizontal="8dp" android:layout_marginBottom="8dp" android:text="Add another shot of this photo" />
 </LinearLayout>

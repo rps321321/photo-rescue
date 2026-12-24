@@ -45,7 +45,7 @@ class AlbumActivity : AppCompatActivity() {
         findViewById<RecyclerView>(R.id.list).adapter?.notifyDataSetChanged()
         findViewById<TextView>(R.id.summary).text =
             if (items.isEmpty()) "Start with page 1. Take the whole page first, then each photo on it."
-            else "${items.count { !it.isOverview }} photos on ${items.distinctBy { it.page }.size} pages"
+            else "${count(items.count { !it.isOverview }, "photo")} on ${count(items.distinctBy { it.page }.size, "page")}"
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
