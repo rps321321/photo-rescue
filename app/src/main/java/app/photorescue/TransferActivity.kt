@@ -107,7 +107,9 @@ class TransferActivity : AppCompatActivity() {
             val problems = check.problems + copy.problems
             if (problems.isEmpty()) {
                 prefs().edit().putLong(PREF_LAST_COPY, started).apply()
-                if (copy.written == 0) "✓ Second copy is up to date. All ${check.hashes.size} files on the card match."
+                if (copy.replaced.isNotEmpty()) "✓ The second copy is complete. ${count(copy.replaced.size, "photo file")} on the card had been incomplete or damaged and " +
+                    "is now correct. If you did not interrupt an earlier copy, the card may be failing, so use another one."
+                else if (copy.written == 0) "✓ Second copy is up to date. All ${check.hashes.size} files on the card match."
                 else "✓ Copied ${copy.written} files. To test the card itself, eject it, put it back in and tap Copy again. That run should find nothing to copy and no problems."
             } else "⚠ The second copy is not complete:\n" + problems.take(20).joinToString("\n")
         }

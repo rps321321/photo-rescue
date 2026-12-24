@@ -19,6 +19,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class AlbumActivity : AppCompatActivity() {
     private lateinit var album: Album
@@ -75,14 +76,14 @@ class AlbumActivity : AppCompatActivity() {
         val items = withContext(Dispatchers.IO) { library.items(album) }
         val rejected = items.flatMap { i -> i.deletable.map { i to it } }
         val kept = items.sumOf { i -> i.shots.count { it.rejected } } - rejected.size
-        val keptText = if (kept == 0) "" else "\n\n$kept rejected shots have no replacement yet, so they will be kept."
+        val keptText = if (kept == 0) "" else "\n\n${count(kept, "rejected shot")} may be the only picture of something, so nothing happens to ${if (kept == 1) "it" else "them"}."
         val dialog = MaterialAlertDialogBuilder(this@AlbumActivity).setTitle("Delete rejected shots")
         if (rejected.isEmpty()) {
             dialog.setMessage("There is nothing to delete.$keptText").setPositiveButton("OK", null).show()
             return@launch
         }
-        val bytes = rejected.sumOf { (item, shot) -> shot.frames.sumOf { item.file(it).length() } }
-        dialog.setMessage("Permanently delete ${rejected.size} rejected shots and free ${Formatter.formatFileSize(this@AlbumActivity, bytes)}? This cannot be undone.$keptText")
+        val bytes = rejected.sumOf { (item, shot) -> shot.frames.sumOf { item.file(it).length() + if (it.raw.isEmpty()) 0 else File(item.dir, it.raw).length() } }
+        dialog.setMessage("Permanently delete ${count(rejected.size, "rejected shot")} and free ${Formatter.formatFileSize(this@AlbumActivity, bytes)}? This cannot be undone.$keptText")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Delete") { _, _ ->
                 lifecycleScope.launch {

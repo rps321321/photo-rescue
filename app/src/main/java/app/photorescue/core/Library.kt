@@ -42,8 +42,11 @@ data class Item(
         ?: shots.firstOrNull { !it.rejected } ?: shots.firstOrNull()
     fun file(frame: Frame) = File(dir, frame.file)
 
-    /** Rejected shots that already have a kept replacement of the same kind. The only image of something is never deletable. */
-    val deletable get() = shots.filter { s -> s.rejected && shots.any { !it.rejected && it.role == s.role } }
+    /**
+     * Rejected fronts and backs that already have a kept replacement. The only image of something is never deletable.
+     * Parts, angles and recovered shots each may show something no other shot does, so they always stay.
+     */
+    val deletable get() = shots.filter { s -> s.rejected && s.role in setOf(Role.FRONT, Role.BACK) && shots.any { !it.rejected && it.role == s.role } }
 }
 
 data class Album(val dir: File, val title: String)
@@ -101,7 +104,8 @@ class Library(val root: File) {
         return Item(File(album.dir, name), page, number)
     }
 
-    class Summary(val photos: Int, val pages: Int, val newest: String, val cover: Item?)
+    /** [changed] is when anything in the album was last added or edited, including notes, backs and stories. */
+    class Summary(val photos: Int, val pages: Int, val changed: Long, val cover: Item?)
 
     /** Worked out from folder names, so the album list opens quickly however many photos there are. */
     fun summary(album: Album): Summary {
@@ -109,7 +113,7 @@ class Library(val root: File) {
         return Summary(
             photos = named.count { it.second[2].isNotEmpty() },
             pages = named.distinctBy { it.second[1] }.size,
-            newest = named.maxOfOrNull { it.first.name.takeLast(stamp().length) }.orEmpty(),
+            changed = (named.map { it.first } + album.dir).maxOf { it.lastModified() },
             cover = named.firstNotNullOfOrNull { (d, _) -> loadItem(d) },
         )
     }
@@ -170,14 +174,18 @@ class Library(val root: File) {
         return Frame(name, expected)
     }
 
-    /** Stores the sensor data belonging to [frame], with the same read-back check. */
+    /** Stores the sensor data belonging to [frame], with the same read-back check. It gets its final name only once complete. */
     fun saveRaw(item: Item, frame: Frame, source: File): Frame {
         val file = File(item.dir, frame.file.removeSuffix(".jpg") + ".dng")
         cache.remove(item.dir)
-        if (!file.createNewFile()) throw IOException("${file.name} already exists")
+        if (file.exists()) throw IOException("${file.name} already exists")
+        val tmp = File(item.dir, file.name + ".tmp")
         val expected = sha256(source)
-        FileOutputStream(file).use { out -> source.inputStream().use { it.copyTo(out, 1 shl 16) }; out.flush(); out.fd.sync() }
-        if (sha256(file) != expected) throw IOException("${file.name} was not stored correctly")
+        try {
+            FileOutputStream(tmp).use { out -> source.inputStream().use { it.copyTo(out, 1 shl 16) }; out.flush(); out.fd.sync() }
+            if (sha256(tmp) != expected) throw IOException("${file.name} was not stored correctly")
+            move(tmp, file)
+        } finally { tmp.delete() }
         return frame.copy(raw = file.name, rawSha256 = expected)
     }
 

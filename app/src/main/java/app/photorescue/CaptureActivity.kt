@@ -87,6 +87,7 @@ const val DEFAULT_BURST = 5
 const val PREF_FRAME_BYTES = "frameBytes"
 private const val PREF_RAW_WORKS = "rawWorks"
 private const val PREF_RAW_BROKEN = "rawBroken"
+private const val PREF_RAW_FAILURES = "rawFailures"
 const val MIN_FREE = 300_000_000L
 private val SHUTTER_KEYS = setOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_HEADSETHOOK)
 
@@ -98,14 +99,18 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
     private var page = 1
     private var nextNumber = 1
     private var fixedItem = false
+    private var chosen = false // for a fixed item: the user has said what they are adding
     private var lastShot: Shot? = null
 
     private var camera: Camera? = null
+    private var provider: ProcessCameraProvider? = null
     private lateinit var capture: ImageCapture
     private var useRaw = false
     private var untouched = emptyMap<String, String>()
     private var focusPoint: Pair<Float, Float>? = null
     private var busy = false
+    private var interrupted = false // the screen locked or another app opened during this burst
+    private var brightness = 0 // CameraX forgets this whenever the screen locks
     private val saver = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
     private val tones = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 80) }.getOrNull()
     private val sound = MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) }
@@ -138,9 +143,15 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
             fixedItem = true
             page = item!!.page
         }
+        // Android may have closed the app in the background. Carry on exactly where the user was.
+        savedInstanceState?.run {
+            page = getInt("page", page)
+            brightness = getInt("brightness")
+            getString("item")?.let { name -> library.loadItem(File(album.dir, name)) }?.let { item = it; role = getString("role") ?: Role.FRONT }
+        }
         renumber()
         wireButtons()
-        if (fixedItem) chooseRole()
+        if (fixedItem) { if (savedInstanceState?.getBoolean("chosen") != true) chooseRole() }
         else if (!prefs().getBoolean("helped", false)) { prefs().edit().putBoolean("helped", true).apply(); showHelp() }
         onBackPressedDispatcher.addCallback(this) {
             when {
@@ -151,6 +162,17 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startCamera()
         else askCamera.launch(Manifest.permission.CAMERA)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // A shot under review is already saved, so leaving it there means the same as Keep.
+        val continuing = item?.takeIf { fixedItem || review.visibility != View.VISIBLE }
+        outState.putInt("page", page)
+        outState.putInt("brightness", brightness)
+        outState.putString("item", continuing?.dir?.name)
+        outState.putString("role", role)
+        outState.putBoolean("chosen", chosen)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -200,9 +222,7 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
         button(R.id.burst).text = "${burst()} frames\nper photo"
         button(R.id.overview).isEnabled = current == null
         button(R.id.page).isEnabled = current == null
-        val state = camera?.cameraInfo?.exposureState
-        val ev = state?.let { it.exposureCompensationIndex * it.exposureCompensationStep.toFloat() } ?: 0f
-        button(R.id.exposure).text = "Brightness\n" + when { ev > 0.1f -> "higher"; ev < -0.1f -> "lower"; else -> "normal" }
+        button(R.id.exposure).text = "Brightness\n" + when { brightness > 0 -> "higher"; brightness < 0 -> "lower"; else -> "normal" }
     }
 
     private fun showHelp() = MaterialAlertDialogBuilder(this).setTitle("For the best scans")
@@ -219,38 +239,63 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
     private fun chooseRole() {
         val roles = listOf(Role.FRONT, Role.BACK, Role.ANGLE, Role.PART)
         MaterialAlertDialogBuilder(this).setTitle("What are you adding?")
-            .setItems(roles.map { Role.label(it) }.toTypedArray()) { _, i -> role = roles[i]; updateTitle() }
+            .setItems(roles.map { Role.label(it) }.toTypedArray()) { _, i -> role = roles[i]; chosen = true; updateTitle() }
             .setOnCancelListener { finish() }.show()
     }
 
     private fun startCamera() = lifecycleScope.launch {
         try {
             val provider = ProcessCameraProvider.getInstance(this@CaptureActivity).await()
-            val fourByThree = AspectRatioStrategy(AspectRatio.RATIO_4_3, AspectRatioStrategy.FALLBACK_RULE_AUTO)
-            val builder = ImageCapture.Builder()
-                // Not MAXIMIZE_QUALITY: that mode refocuses before every frame and would break our focus lock.
-                // Quality comes from the full resolution and JPEG 100 set below.
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                .setJpegQuality(100)
-                .setFlashMode(ImageCapture.FLASH_MODE_OFF)
-                .setTargetRotation(Surface.ROTATION_0)
-                .setResolutionSelector(
-                    ResolutionSelector.Builder().setAspectRatioStrategy(fourByThree)
-                        .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
-                        .setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE).build(),
-                )
-            untouched = askForUntouchedPictures(provider, builder)
-            useRaw = untouched["raw"] == "on"
-            if (useRaw) builder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
-            capture = builder.build()
+            this@CaptureActivity.provider = provider
+            capture = newCapture(provider)
             val view = Preview.Builder().setTargetRotation(Surface.ROTATION_0)
                 .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(fourByThree).build()).build()
             preview.scaleType = PreviewView.ScaleType.FIT_CENTER // show exactly what will be saved
             view.surfaceProvider = preview.surfaceProvider
             provider.unbindAll()
             camera = provider.bindToLifecycle(this@CaptureActivity, CameraSelector.DEFAULT_BACK_CAMERA, view, capture)
+            applyBrightness()
             updateTitle()
         } catch (e: CancellationException) { throw e } catch (e: Exception) { showError(e) }
+    }
+
+    private val fourByThree = AspectRatioStrategy(AspectRatio.RATIO_4_3, AspectRatioStrategy.FALLBACK_RULE_AUTO)
+
+    private fun newCapture(provider: ProcessCameraProvider): ImageCapture {
+        val builder = ImageCapture.Builder()
+            // Not MAXIMIZE_QUALITY: that mode refocuses before every frame and would break our focus lock.
+            // Quality comes from the full resolution and JPEG 100 set below.
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setJpegQuality(100)
+            .setFlashMode(ImageCapture.FLASH_MODE_OFF)
+            .setTargetRotation(Surface.ROTATION_0)
+            .setResolutionSelector(
+                ResolutionSelector.Builder().setAspectRatioStrategy(fourByThree)
+                    .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                    .setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE).build(),
+            )
+        untouched = askForUntouchedPictures(provider, builder)
+        useRaw = untouched["raw"] == "on"
+        if (useRaw) builder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_RAW_JPEG)
+        return builder.build()
+    }
+
+    /**
+     * CameraX describes every RAW file with the colour and exposure of the first one a capture object took.
+     * Exposure is locked within a burst, so a fresh object per burst keeps each file's description right.
+     */
+    private fun renewRawCapture() {
+        val provider = provider ?: return
+        provider.unbind(capture)
+        capture = newCapture(provider)
+        camera = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, capture)
+    }
+
+    private suspend fun applyBrightness() {
+        val cam = camera ?: return
+        if (cam.cameraInfo.exposureState.isExposureCompensationSupported) {
+            withTimeoutOrNull(2000) { runCatching { cam.cameraControl.setExposureCompensationIndex(brightness).await() } }
+        }
     }
 
     /**
@@ -283,11 +328,10 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
         val state = cam.cameraInfo.exposureState
         if (busy || !state.isExposureCompensationSupported) return
         val step = (0.7f / state.exposureCompensationStep.toFloat()).roundToInt().coerceAtLeast(1)
-        val next = when { state.exposureCompensationIndex == 0 -> -step; state.exposureCompensationIndex < 0 -> step; else -> 0 }
-        lifecycleScope.launch {
-            runCatching { cam.cameraControl.setExposureCompensationIndex(next.coerceIn(state.exposureCompensationRange.lower, state.exposureCompensationRange.upper)).await() }
-            updateTitle()
-        }
+        val next = when { brightness == 0 -> -step; brightness < 0 -> step; else -> 0 }
+        brightness = next.coerceIn(state.exposureCompensationRange.lower, state.exposureCompensationRange.upper)
+        updateTitle()
+        lifecycleScope.launch { applyBrightness() }
     }
 
     /** Focuses once and holds it, so every frame in the burst matches. */
@@ -352,9 +396,11 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun shoot(overview: Boolean, touched: Boolean = true) {
-        if (busy || camera == null) return
+        if (busy) return
+        if (camera == null) return flash("The camera is starting. Try again in a moment.")
         if (freeBytes() < MIN_FREE) return showError(IOException("The phone is almost full. Copy your photos to an SD card or PC and free some space first."))
         setBusy(true)
+        interrupted = false
         lifecycleScope.launch {
             var target = item
             val stamp = Library.stamp()
@@ -363,9 +409,14 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
             var rawFailure: Exception? = null
             var failure: Exception? = null
             var focused = false
+            var tilt = 0.0
             try {
                 flash("Hands off the phone…", keep = true)
-                delay(if (touched) 1000 else 300) // the wait for stillness below does the rest
+                if (useRaw) renewRawCapture()
+                // An interrupted burst can leave the old exposure locked, so start from automatic again.
+                lockExposure(false)
+                applyBrightness()
+                delay(if (touched || useRaw) 1000 else 300) // the wait for stillness below does the rest
                 focused = focus()
                 delay(400) // let exposure and white balance settle on the metered area
                 lockExposure(true)
@@ -377,13 +428,17 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
                     val shot = try {
                         withTimeoutOrNull(15_000) { takeFrame() } ?: throw IOException("The camera did not respond.")
                     } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                        if (!useRaw || prefs().getBoolean(PREF_RAW_WORKS, false)) throw e
+                        val closed = (e as? ImageCaptureException)?.imageCaptureError in setOf(ImageCapture.ERROR_CAMERA_CLOSED, ImageCapture.ERROR_INVALID_CAMERA)
+                        if (!useRaw || interrupted || closed) throw e
                         // Some phones claim RAW support that does not work. Never let that stop the scanning.
+                        val failures = prefs().getInt(PREF_RAW_FAILURES, 0) + 1
+                        prefs().edit().putInt(PREF_RAW_FAILURES, failures).apply()
+                        if (prefs().getBoolean(PREF_RAW_WORKS, false) && failures < 2) throw e
                         prefs().edit().putBoolean(PREF_RAW_BROKEN, true).apply()
                         startCamera()
                         throw IOException("RAW does not work on this phone, so it is now off. Please take the photo again.")
                     }
-                    if (useRaw) prefs().edit().putBoolean(PREF_RAW_WORKS, true).apply()
+                    tilt = maxOf(tilt, tilt())
                     val into = target
                     val name = "${role}_${stamp}_$n.jpg"
                     // Saved in the background while the next frame is taken, which shortens the burst.
@@ -396,6 +451,7 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
                         } finally { shot.raw.delete() }
                     }
                 }
+                if (useRaw) prefs().edit().putBoolean(PREF_RAW_WORKS, true).putInt(PREF_RAW_FAILURES, 0).apply()
                 sound.play(MediaActionSound.SHUTTER_CLICK) // safe to move the phone now
                 flash("Saving…", keep = true)
             } catch (e: Exception) { failure = e }
@@ -406,7 +462,7 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
                 try {
                     if (frames.isNotEmpty()) {
                         val into = target!!
-                        val shot = withContext(Dispatchers.IO) { describe(into, stamp, frames, focused) }
+                        val shot = withContext(Dispatchers.IO) { describe(into, stamp, frames, focused, tilt) }
                         val updated = into.copy(shots = into.shots + shot)
                         withContext(Dispatchers.IO) { library.saveItem(updated) }
                         item = updated
@@ -425,7 +481,7 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    private fun describe(item: Item, id: String, frames: List<Frame>, focused: Boolean): Shot {
+    private fun describe(item: Item, id: String, frames: List<Frame>, focused: Boolean, tilt: Double): Shot {
         val best = frames.indices.maxBy { frames[it].sharpness }
         val file = item.file(frames[best])
         val exif = ExifInterface(file)
@@ -437,7 +493,7 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
             put("focused", "$focused")
             putAll(untouched)
             put("burntOut", "%.4f".format(java.util.Locale.ROOT, ImageCheck.burntOut(pixels)))
-            put("tilt", "%.1f".format(java.util.Locale.ROOT, tilt()))
+            put("tilt", "%.1f".format(java.util.Locale.ROOT, tilt))
             exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)?.let { put("iso", it) }
             exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)?.let { put("exposure", it) }
         }
@@ -555,7 +611,11 @@ class CaptureActivity : AppCompatActivity(), SensorEventListener {
     override fun onResume() {
         super.onResume()
         sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
+        // Locking the screen resets brightness, and an interrupted burst can leave exposure locked.
+        if (camera != null && !busy) lifecycleScope.launch { lockExposure(false); applyBrightness() }
     }
+
+    override fun onStop() { super.onStop(); interrupted = true }
 
     override fun onPause() { super.onPause(); sensors.unregisterListener(this) }
 

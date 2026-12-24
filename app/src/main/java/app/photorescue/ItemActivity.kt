@@ -3,7 +3,9 @@ package app.photorescue
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
@@ -26,7 +28,12 @@ class ItemActivity : AppCompatActivity() {
     private var index = 0
     private var loading: Job? = null
     private var voice: VoiceNotes? = null
-    private val askMicrophone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) toggleRecording() }
+    private val askMicrophone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        // Android stops asking after two refusals, so the settings screen is then the only way.
+        if (granted) toggleRecording() else MaterialAlertDialogBuilder(this).setMessage("Photo Rescue needs the microphone to record stories.")
+            .setPositiveButton("Open settings") { _, _ -> startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) }
+            .setNegativeButton("Cancel", null).show()
+    }
     private val note by lazy { findViewById<EditText>(R.id.note) }
 
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -6,7 +6,8 @@ import java.io.FileOutputStream
 
 class CheckResult(val hashes: Map<String, String>, val problems: List<String>)
 
-class CopyResult(val written: Int, val problems: List<String>)
+/** [replaced] lists photos that were incomplete or damaged on the target and are now correct. */
+class CopyResult(val written: Int, val problems: List<String>, val replaced: List<String> = emptyList())
 
 /** Somewhere a second copy can live, such as an SD card. Paths use '/' and are relative to the library root. */
 interface CopyTarget {
@@ -34,7 +35,11 @@ object Transfer {
         val root = library.root
         val problems = mutableListOf<String>()
         val recorded = mutableMapOf<String, String>()
+        val retaken = mutableSetOf<String>() // interrupted frames the user has already replaced
         library.albums().flatMap { library.items(it) }.forEach { item ->
+            if (item.shots.any { !it.rejected && it.role != Role.RECOVERED }) {
+                item.shots.filter { it.rejected }.flatMap { it.frames }.forEach { retaken += path(root, item.file(it)) }
+            }
             item.shots.flatMap { it.frames }.forEach {
                 recorded[path(root, item.file(it))] = it.sha256
                 if (it.raw.isNotEmpty()) recorded[path(root, File(item.dir, it.raw))] = it.rawSha256
@@ -55,7 +60,9 @@ object Transfer {
                 val expected = recorded[path]
                 if (!expected.isNullOrEmpty() && expected != hash) problems += "Damaged since capture: $path"
                 // Frames recovered after a crash have no fingerprint, so make sure they are at least whole.
-                if (file.name.endsWith(".jpg") && expected.isNullOrEmpty() && !isWholeJpeg(file)) problems += "Incomplete photo, retake it: $path"
+                if (file.name.endsWith(".jpg") && expected.isNullOrEmpty() && path !in retaken && !isWholeJpeg(file)) {
+                    problems += "Incomplete photo. Take it again, then reject the interrupted shot: $path"
+                }
                 if (file.name.endsWith(".json") && runCatching { JSONObject(file.readText()) }.isFailure) problems += "Damaged record: $path"
             } catch (e: java.io.IOException) {
                 problems += "Cannot read: $path"
@@ -71,6 +78,7 @@ object Transfer {
     /** Copies everything not already present and identical, then reads each copy back. Never deletes from the target. */
     fun copy(root: File, check: CheckResult, target: CopyTarget, progress: (done: Int, total: Int) -> Unit): CopyResult {
         val problems = mutableListOf<String>()
+        val replaced = mutableListOf<String>()
         var written = 0
         val damaged = check.problems.filter { it.startsWith("Damaged since capture") }.map { it.substringAfter(": ") }.toSet()
         // A damaged original must never overwrite a good copy.
@@ -83,17 +91,17 @@ object Transfer {
                 if (before != hash) {
                     target.write(path, File(root, path))
                     written++
-                    // Photos never change, so a different one on the card means the card or an earlier copy failed.
-                    if (before != null && (path.endsWith(".jpg") || path.endsWith(".dng"))) problems += "Was damaged on the card and has been replaced: $path"
                     if (target.hash(path) != hash) problems += "Copy does not match: $path"
+                    // Photos never change, so a different one on the card means the card failed or an earlier copy was interrupted.
+                    else if (before != null && (path.endsWith(".jpg") || path.endsWith(".dng"))) replaced += path
                 }
             } catch (e: Exception) {
                 problems += "Could not copy $path: ${e.message}"
-                if (problems.size >= 20) return CopyResult(written, problems + "Stopped after 20 problems.")
+                if (problems.size >= 20) return CopyResult(written, problems + "Stopped after 20 problems.", replaced)
             }
             progress(i + 1, all.size)
         }
-        return CopyResult(written, problems)
+        return CopyResult(written, problems, replaced)
     }
 
     fun isWholeJpeg(file: File): Boolean {

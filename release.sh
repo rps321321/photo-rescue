@@ -6,6 +6,7 @@ export JAVA_HOME="${JAVA_HOME:-/c/Program Files/Android/Android Studio/jbr}"
 code=$(grep -oP 'versionCode = \K\d+' app/build.gradle.kts)
 name=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
 [ -z "$(git status --porcelain)" ] || { echo "Commit your changes first."; exit 1; }
+python -m unittest discover -s pc-tools
 ./gradlew testDebugUnitTest assembleRelease
 mkdir -p build/release
 cp app/build/outputs/apk/release/app-release.apk build/release/PhotoRescue.apk

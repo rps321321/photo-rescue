@@ -1,5 +1,6 @@
 """Checks a copied PhotoRescue folder against the checksum list made on the phone. It never changes any files."""
 import hashlib
+import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -11,10 +12,10 @@ def sha256(path):
 
 
 def verify(root):
-    """Returns (files that match, list of problems, files not in the list)."""
+    """Returns (files that match, list of problems, files not in the list, leftovers of shots deleted on the phone)."""
     lists = sorted(root.glob("checksums*.sha256"))
     if not lists:
-        return 0, ["No checksums file found. Tap 'Check photos and prepare for PC' in the app, then copy again."], []
+        return 0, ["No checksums file found. Tap 'Check photos and prepare for PC' in the app, then copy again."], [], []
     expected = {}
     for item in lists:
         for line in item.read_text(encoding="utf-8").splitlines():
@@ -31,9 +32,21 @@ def verify(root):
             return f"UNREADABLE {name} ({e})"
 
     with ThreadPoolExecutor(4) as pool:
-        problems = [p for p in pool.map(check, sorted(expected)) if p]
+        results = dict(zip(sorted(expected), pool.map(check, sorted(expected))))
+    problems = [p for p in results.values() if p]
     present = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.suffix in (".jpg", ".dng", ".json", ".aac")}
-    return len(expected) - len(problems), problems, sorted(present - set(expected))
+
+    def is_leftover(name):
+        """An SD card copy keeps shots that were later rejected and deleted on the phone. A verified record proves that."""
+        record = name.rpartition("/")[0] + "/item.json"
+        if not name.endswith((".jpg", ".dng")) or results.get(record, "not listed"):
+            return False
+        frames = [f for s in json.loads((root / record).read_text(encoding="utf-8"))["shots"] for f in s["frames"]]
+        return name.rpartition("/")[2] not in {f.get(key) for f in frames for key in ("file", "raw")}
+
+    extra = sorted(present - set(expected))
+    leftovers = [name for name in extra if is_leftover(name)]
+    return len(expected) - len(problems), problems, [name for name in extra if name not in leftovers], leftovers
 
 
 def main():
@@ -43,8 +56,10 @@ def main():
         print(f"Not a folder: {root}")
         return 2
     print("Checking, please wait...")
-    good, problems, extra = verify(root)
+    good, problems, extra, leftovers = verify(root)
     print(f"{good} files match.")
+    if leftovers:
+        print(f"{len(leftovers)} older files that are no longer on the phone, such as deleted rejected shots, are also here. They were not checked.")
     if extra:
         print(f"{len(extra)} files were added after the last check on the phone, so they cannot be verified.")
     if problems or extra or not good:

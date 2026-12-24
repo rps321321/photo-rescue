@@ -21,17 +21,22 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import app.photorescue.core.Album
-import app.photorescue.core.Library
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 class MainActivity : AppCompatActivity() {
-    private class Row(val album: Album, val photos: Int, val pages: Int, val cover: File?, val newest: String)
+    private class Row(val album: Album, val photos: Int, val pages: Int, val cover: File?, val changed: Long)
 
     private var rows = emptyList<Row>()
+    private var updateCheck: Job? = null
     private var hidden = 0 // photo folders from an earlier installation that we may not read yet
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -50,7 +55,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        checkForUpdate(asked = false)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // Not while an update is already offered or downloading.
+        if (updateCheck?.isActive != true && findViewById<View>(R.id.update).visibility != View.VISIBLE) updateCheck = checkForUpdate(asked = false)
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -64,13 +74,16 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
-    /** Runs each time the app starts. Being offline is normal, so that is only mentioned when the user asked. */
+    /** Runs each time this screen opens. Being offline is normal, so that is only mentioned when the user asked. */
     private fun checkForUpdate(asked: Boolean) = lifecycleScope.launch {
         try {
             val update = withContext(Dispatchers.IO) { Updater.check(applicationContext) }
             if (update != null) offer(update)
             else if (asked) Toast.makeText(this@MainActivity, "You have the latest version.", Toast.LENGTH_LONG).show()
-        } catch (e: CancellationException) { throw e } catch (e: Exception) { if (asked) showError(e) }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            val offline = e is UnknownHostException || e is ConnectException || e is SocketTimeoutException
+            if (asked) showError(if (offline) IOException("Connect to the internet, then try again.") else e)
+        }
     }
 
     private fun offer(update: Update) = findViewById<Button>(R.id.update).run {
@@ -110,7 +123,7 @@ class MainActivity : AppCompatActivity() {
             rows = withContext(Dispatchers.IO) {
                 library.albums().map { album ->
                     val sum = library.summary(album)
-                    Row(album, sum.photos, sum.pages, sum.cover?.let { i -> i.cover?.let { i.file(it.bestFrame) } }, sum.newest)
+                    Row(album, sum.photos, sum.pages, sum.cover?.let { i -> i.cover?.let { i.file(it.bestFrame) } }, sum.changed)
                 }
             }
             findViewById<RecyclerView>(R.id.list).adapter?.notifyDataSetChanged()
@@ -128,7 +141,7 @@ class MainActivity : AppCompatActivity() {
         val copy = when {
             rows.sumOf { it.photos } == 0 -> ""
             lastCopy == 0L -> "\n⚠ No second copy yet. If this phone is lost, so are these photos."
-            rows.any { it.newest > Library.stamp(lastCopy) } -> "\n⚠ New photos since your last second copy."
+            rows.any { it.changed > lastCopy } -> "\n⚠ Something was added or changed since your last second copy."
             else -> "\nSecond copy made ${DateUtils.getRelativeTimeSpanString(lastCopy)}."
         }
         val room = (free - MIN_FREE).coerceAtLeast(0) / (burst * prefs().getLong(PREF_FRAME_BYTES, 4_500_000L).coerceAtLeast(1))

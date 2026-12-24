@@ -102,6 +102,47 @@ class LibraryTest {
         assertTrue(File(item.dir, "front_1.jpg").exists())
     }
 
+    @Test fun partsOfALargePrintNeverReplaceEachOther() {
+        val item = lib.newItem(album, 1, false)
+        val shots = listOf("left", "right").map { Shot(it, Role.PART, listOf(lib.saveFrame(item, "$it.jpg", it.toByteArray())), rejected = it == "right") }
+        lib.saveItem(item.copy(shots = shots))
+        lib.deleteRejected(album)
+        assertTrue(File(item.dir, "right.jpg").exists())
+    }
+
+    @Test fun interruptedRawIsNeverListed() {
+        val item = shoot()
+        val missing = File(tmp.root, "gone.dng")
+        assertThrows(IOException::class.java) { lib.saveRaw(item, item.shots[0].frames[0], missing) }
+        assertTrue(item.dir.list()!!.none { ".dng" in it })
+        File(item.dir, "front_1.dng.tmp").writeText("half") // the battery died while saving
+        assertTrue(Transfer.check(lib) { _, _ -> }.hashes.keys.none { ".dng" in it })
+    }
+
+    @Test fun retakenInterruptedFrameNoLongerFailsTheCheck() {
+        val item = lib.newItem(album, 1, false)
+        lib.saveFrame(item, "a.jpg", byteArrayOf(1))
+        val better = Shot("s2", Role.FRONT, listOf(lib.saveFrame(item, "b.jpg", byteArrayOf(2))))
+        val broken = Shot("s1", Role.RECOVERED, listOf(Frame("a.jpg", "")))
+        lib.saveItem(item.copy(shots = listOf(broken, better)))
+        assertEquals(1, Transfer.check(lib) { _, _ -> }.problems.size)
+        lib.saveItem(item.copy(shots = listOf(broken.copy(rejected = true), better)))
+        assertEquals(emptyList<String>(), Transfer.check(lib) { _, _ -> }.problems)
+    }
+
+    @Test fun anyEditCountsAsAChangeButACheckDoesNot() {
+        val item = shoot()
+        fun age() { (item.dir.parentFile!!.listFiles()!!.toList() + album.dir).forEach { it.setLastModified(1_000_000) } }
+        age()
+        Transfer.check(lib) { _, _ -> }
+        assertEquals(1_000_000, lib.summary(album).changed)
+        lib.saveItem(item.copy(note = "Nani"))
+        assertTrue(lib.summary(album).changed > 1_000_000)
+        age()
+        File(item.dir, "voice_1.aac").writeText("story")
+        assertTrue(lib.summary(album).changed > 1_000_000)
+    }
+
     @Test fun halfWrittenFrameIsReported() {
         val whole = byteArrayOf(-1, 0xD8.toByte(), 1, 2, -1, 0xD9.toByte(), 0, 0)
         lib.saveFrame(lib.newItem(album, 1, false), "a.jpg", whole)
@@ -143,7 +184,7 @@ class LibraryTest {
         assertEquals(before, target.writes)
         target.files[target.files.keys.single { it.endsWith(".jpg") }] = byteArrayOf(0) // card lost it
         val again = Transfer.copy(lib.root, Transfer.check(lib) { _, _ -> }, target) { _, _ -> }
-        assertEquals(1 to 1, again.written to again.problems.size)
+        assertEquals(listOf(1, 0, 1), listOf(again.written, again.problems.size, again.replaced.size))
     }
 
     @Test fun copiesToAFolder() {
