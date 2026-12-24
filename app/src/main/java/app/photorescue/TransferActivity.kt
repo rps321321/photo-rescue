@@ -64,6 +64,8 @@ class TransferActivity : AppCompatActivity() {
     private fun report(step: String, done: Int, total: Int) {
         lifecycleScope.coroutineContext.ensureActive()
         runOnUiThread {
+            // A late update must not replace the final result.
+            if (!busy) return@runOnUiThread
             progress.max = total
             progress.progress = done
             result.text = "$step $done of $total files. Keep this screen open."
