@@ -124,6 +124,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             hidden = if (access) 0 else withContext(Dispatchers.IO) { library.unreadable().size }
             rows = withContext(Dispatchers.IO) {
+                library.hideFromGallery() // for albums made by an earlier version
                 library.albums().map { album ->
                     val sum = library.summary(album)
                     Row(album, sum.photos, sum.pages, sum.cover?.let { i -> i.cover?.let { i.file(it.bestFrame) } }, sum.changed)

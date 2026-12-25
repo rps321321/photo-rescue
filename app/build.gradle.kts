@@ -7,8 +7,8 @@ android {
         applicationId = "app.photorescue"
         minSdk = 31
         targetSdk = 34 // Redmi A3 ships with Android 14; avoids forced edge-to-edge layout.
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
     }
     buildTypes {
         release {

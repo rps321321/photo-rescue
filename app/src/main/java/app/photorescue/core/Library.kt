@@ -82,8 +82,16 @@ class Library(val root: File) {
 
     fun album(dirName: String): Album? = albums().firstOrNull { it.dir.name == dirName }
 
+    /**
+     * Keeps the photos out of the Gallery, and so out of cloud backups that follow it. The photos do not change.
+     * Failing to hide must never stop the scanning.
+     */
+    fun hideFromGallery() { if (root.isDirectory) runCatching { File(root, NO_MEDIA).createNewFile() } }
+
     fun createAlbum(title: String): Album {
         val dir = File(root, "${stamp()}_${safeName(title)}")
+        makeDir(root)
+        hideFromGallery()
         makeDir(dir)
         writeJson(File(dir, ALBUM_JSON), JSONObject().put("title", title))
         return Album(dir, title)
@@ -214,6 +222,7 @@ class Library(val root: File) {
     }
 
     companion object {
+        const val NO_MEDIA = ".nomedia"
         const val ALBUM_JSON = "album.json"
         const val ITEM_JSON = "item.json"
         private val NAME = Regex("""^page-(\d+)_(?:photo-(\d+)|overview)""")

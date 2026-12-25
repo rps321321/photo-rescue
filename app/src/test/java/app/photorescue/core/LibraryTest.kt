@@ -70,6 +70,17 @@ class LibraryTest {
         assertTrue(item.dir.list()!!.any { it.startsWith("item.json.damaged") })
     }
 
+    @Test fun photosAreHiddenFromTheGalleryButTheMarkerIsNotListedAsAFile() {
+        val marker = File(lib.root, ".nomedia")
+        assertTrue(marker.isFile)
+        shoot()
+        assertFalse(Transfer.files(lib.root).contains(marker))
+        val card = MemoryTarget()
+        assertEquals(emptyList<String>(), Transfer.copy(lib.root, Transfer.check(lib) { _, _ -> }, card) { _, _ -> }.problems)
+        assertTrue(".nomedia" in card.files)
+        assertEquals(1, lib.albums().size)
+    }
+
     @Test fun coverIsTheNewestKeptFront() {
         val item = shoot()
         val newer = Shot("s2", Role.FRONT, listOf(Frame("new.jpg", "")))
@@ -186,7 +197,7 @@ class LibraryTest {
         val target = MemoryTarget()
         val check = Transfer.check(lib) { _, _ -> }
         assertEquals(emptyList<String>(), Transfer.copy(lib.root, check, target) { _, _ -> }.problems)
-        assertEquals(4, target.files.size) // album.json, item.json, frame, checksums
+        assertEquals(4, (target.files - ".nomedia").size) // album.json, item.json, frame, checksums
         val before = target.writes
         Transfer.copy(lib.root, Transfer.check(lib) { _, _ -> }, target) { _, _ -> }
         assertEquals(before, target.writes)

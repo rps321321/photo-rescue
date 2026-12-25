@@ -80,6 +80,8 @@ object Transfer {
         val problems = mutableListOf<String>()
         val replaced = mutableListOf<String>()
         var written = 0
+        // Hides the copy as well. It is not a photo, so failing here is not a problem worth reporting.
+        File(root, Library.NO_MEDIA).takeIf { it.isFile }?.let { runCatching { if (target.hash(it.name) == null) target.write(it.name, it) } }
         val damaged = check.problems.filter { it.startsWith("Damaged since capture") }.map { it.substringAfter(": ") }.toSet()
         // A damaged original must never overwrite a good copy.
         val work = check.hashes.filterKeys { it !in damaged }
@@ -113,7 +115,7 @@ object Transfer {
     }
 
     fun files(root: File): List<File> = root.walkTopDown()
-        .filter { it.isFile && !it.name.endsWith(".tmp") && !isChecksums(it) }.toList()
+        .filter { it.isFile && !it.name.endsWith(".tmp") && it.name != Library.NO_MEDIA && !isChecksums(it) }.toList()
 
     fun checksumFiles(root: File): List<File> = root.listFiles { f -> isChecksums(f) }?.toList() ?: emptyList()
 
